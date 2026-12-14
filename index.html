@@ -69,6 +69,13 @@
             transform: translateY(-3px);
             box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2);
         }
+
+        .gradient-button:disabled,
+        .download-button:disabled {
+            opacity: 0.7;
+            transform: none;
+            cursor: not-allowed;
+        }
         
         .download-button {
             background: linear-gradient(to right, #20bf55, #01baef);
@@ -80,26 +87,13 @@
             transition: all 0.3s ease;
             margin-top: 15px;
             width: 100%;
-            max-width: 250px;
+            max-width: 260px;
             display: none;
         }
         
         .download-button:hover {
             transform: translateY(-3px);
             box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2);
-        }
-        
-        .format-selector {
-            border-radius: 25px;
-            border: none;
-            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
-            transition: all 0.3s ease;
-            padding: 10px 20px;
-            background-color: white;
-            color: #333;
-            font-weight: 500;
-            margin-bottom: 15px;
-            display: none;
         }
         
         .coffee-button {
@@ -181,10 +175,6 @@
             margin: 0 auto;
         }
         
-        .social-buttons {
-            margin-top: 10px;
-        }
-        
         .quality-button {
             background: linear-gradient(to right, #3498db, #2980b9);
             color: white;
@@ -194,21 +184,26 @@
             box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
             transition: all 0.3s ease;
             margin: 5px;
-            padding: 8px 15px;
+            padding: 8px 18px;
         }
         
         .quality-button:hover {
             transform: translateY(-3px);
             box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2);
         }
+
+        .quality-button.active {
+            background: linear-gradient(to right, #f39c12, #f1c40f);
+            color: #343a40;
+            transform: translateY(-2px);
+        }
         
         .quality-options {
-            display: flex;
+            display: none;
             flex-wrap: wrap;
             justify-content: center;
             margin-top: 15px;
             margin-bottom: 15px;
-            display: none;
         }
     </style>
 </head>
@@ -226,18 +221,18 @@
         <div class="glass-card p-4 p-md-5 mb-5 animate__animated animate__fadeInUp">
             <p class="lead text-center mb-4">
                 Download your favorite YouTube videos in seconds!
-                Simply paste the video URL below and click download.
+                Simply paste the video URL below and click Get Video Info.
             </p>
             
             <div class="row justify-content-center">
                 <div class="col-md-10">
                     <div class="input-group mb-4">
-                        <input type="text" id="video-url" class="form-control custom-input py-3" 
+                        <input type="text" id="video-url" class="form-control custom-input py-3 px-4" 
                                placeholder="Paste YouTube video URL here...">
                     </div>
                     
                     <div class="d-grid">
-                        <button onclick="processVideo()" class="btn gradient-button py-3">
+                        <button id="fetch-btn" onclick="processVideo()" class="btn gradient-button py-3">
                             Get Video Info <i class="fas fa-search ms-2"></i>
                         </button>
                     </div>
@@ -246,12 +241,13 @@
                         <div class="spinner-border text-light" role="status">
                             <span class="visually-hidden">Loading...</span>
                         </div>
+                        <p class="mt-2 small opacity-75">Fetching video info and available resolutions...</p>
                     </div>
                     
                     <div id="result" class="mt-4 text-center"></div>
                     
                     <div class="quality-options" id="quality-options">
-                        <!-- Quality options will be added here dynamically -->
+                        <!-- Resolutions from /available_resolutions will be injected here -->
                     </div>
                     
                     <div class="d-flex justify-content-center">
@@ -259,6 +255,8 @@
                             <i class="fas fa-download me-2"></i> Download Video
                         </button>
                     </div>
+
+                    <div id="download-status" class="mt-3 text-center"></div>
                 </div>
             </div>
         </div>
@@ -295,6 +293,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
     
     <script>
+        // Default Flask port for python main.py is 5000
+        const API_BASE_URL = "http://127.0.0.1:5000";
+
         let currentVideo = null;
         let selectedQuality = null;
         
@@ -304,50 +305,78 @@
         }
         
         function getVideoId(url) {
-            const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
+            const regExp = /^.*(?:youtu\.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=|&v=)([^#&?]{11}).*/;
             const match = url.match(regExp);
-            return (match && match[2].length === 11) ? match[2] : null;
+            return match ? match[1] : null;
         }
         
         function formatDuration(seconds) {
-            const minutes = Math.floor(seconds / 60);
-            const remainingSeconds = seconds % 60;
-            return `${minutes}:${remainingSeconds < 10 ? '0' : ''}${remainingSeconds}`;
+            const totalSeconds = parseInt(seconds, 10);
+            if (isNaN(totalSeconds) || totalSeconds <= 0) return null;
+
+            const hrs = Math.floor(totalSeconds / 3600);
+            const mins = Math.floor((totalSeconds % 3600) / 60);
+            const secs = totalSeconds % 60;
+
+            if (hrs > 0) {
+                return `${hrs}:${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`; } return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+        }
+
+        function escapeHtml(text) {
+            if (text === null || text === undefined) return "";
+            const div = document.createElement("div");
+            div.textContent = String(text);
+            return div.innerHTML;
         }
         
-        function displayQualityOptions(videoData) {
+        function displayQualityOptions(resolutionsData) {
             const qualityOptions = document.getElementById("quality-options");
-            qualityOptions.innerHTML = '';
-            
-            // Default quality options (you can customize these based on the API response)
-            const qualities = [
-                { label: "360p", value: "360" },
-                { label: "480p", value: "480" },
-                { label: "720p HD", value: "720" },
-                { label: "1080p HD", value: "1080" },
-                { label: "Audio Only", value: "mp3" }
-            ];
-            
-            qualities.forEach(quality => {
+            qualityOptions.innerHTML = "";
+            selectedQuality = null;
+
+            // Normalize response from POST /available_resolutions
+            let resolutions = [];
+            if (Array.isArray(resolutionsData)) {
+                resolutions = resolutionsData;
+            } else if (resolutionsData && Array.isArray(resolutionsData.resolutions)) {
+                resolutions = resolutionsData.resolutions;
+            } else if (resolutionsData && Array.isArray(resolutionsData.available_resolutions)) {
+                resolutions = resolutionsData.available_resolutions;
+            }
+
+            if (resolutions.length === 0) {
+                qualityOptions.innerHTML = `<p class="text-warning small mb-0">No downloadable resolutions returned for this video.</p>`;
+                qualityOptions.style.display = "flex";
+                return;
+            }
+
+            resolutions.forEach((res, index) => {
                 const button = document.createElement("button");
+                button.type = "button";
                 button.className = "quality-button";
-                button.textContent = quality.label;
+                button.textContent = res;
                 button.onclick = () => {
-                    selectedQuality = quality.value;
-                    // Highlight selected button
+                    selectedQuality = res;
                     document.querySelectorAll(".quality-button").forEach(btn => {
-                        btn.style.background = "linear-gradient(to right, #3498db, #2980b9)";
+                        btn.classList.remove("active");
                     });
-                    button.style.background = "linear-gradient(to right, #f39c12, #f1c40f)";
+                    button.classList.add("active");
                 };
+
+                // Pre-select the first resolution
+                if (index === 0) {
+                    selectedQuality = res;
+                    button.classList.add("active");
+                }
+
                 qualityOptions.appendChild(button);
             });
-            
+
             qualityOptions.style.display = "flex";
         }
         
         async function processVideo() {
-            const videoUrl = document.getElementById("video-url").value;
+            const videoUrl = document.getElementById("video-url").value.trim();
             if (!videoUrl) {
                 alert("Please enter a YouTube video URL first!");
                 return;
@@ -357,75 +386,76 @@
                 alert("Please enter a valid YouTube URL!");
                 return;
             }
+
+            const videoId = getVideoId(videoUrl);
+            if (!videoId) {
+                alert("Could not extract a valid YouTube Video ID.");
+                return;
+            }
             
-            // Hide download button if visible from previous search
-            document.getElementById("download-btn").style.display = "none";
-            document.getElementById("quality-options").style.display = "none";
-            
-            // Show loading animation
-            document.getElementById("loading").style.display = "block";
+            const fetchBtn = document.getElementById("fetch-btn");
+            const downloadBtn = document.getElementById("download-btn");
+            const qualityOptions = document.getElementById("quality-options");
+
+            fetchBtn.disabled = true;
+            downloadBtn.style.display = "none";
+            qualityOptions.style.display = "none";
             document.getElementById("result").innerHTML = "";
+            document.getElementById("download-status").innerHTML = "";
+            document.getElementById("loading").style.display = "block";
             
             try {
-                const videoId = getVideoId(videoUrl);
-                if (!videoId) {
-                    throw new Error("Invalid YouTube URL");
+                const requestOptions = {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({ url: videoUrl })
+                };
+
+                // Query both /video_info and /available_resolutions concurrently
+                const [infoResponse, resResponse] = await Promise.all([
+                    fetch(`${API_BASE_URL}/video_info`, requestOptions), fetch(`${API_BASE_URL}/available_resolutions`, requestOptions)
+                ]);
+
+                const infoData = await infoResponse.json();
+                const resData = await resResponse.json();
+
+                if (!infoResponse.ok || infoData.error) {
+                    throw new Error(infoData.error || infoData.message || `Video info error (${infoResponse.status})`);
                 }
-                
-                // Create video info display (since the new API doesn't provide metadata)
-                const thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
-                
+                if (!resResponse.ok || resData.error) {
+                    throw new Error(resData.error || resData.message || `Resolutions error (${resResponse.status})`); }  const title = infoData.title \vert{}\vert{} "YouTube Video"; const author = infoData.author \vert{}\vert{} ""; const duration = formatDuration(infoData.length); const views = infoData.views !== undefined ? Number(infoData.views).toLocaleString() : ""; const publishDate = infoData.publish_date \vert{}\vert{} ""; const description = infoData.description \vert{}\vert{} ""; const thumbnailUrl = infoData.thumbnail_url \vert{}\vert{} `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
+
                 const resultHtml = `
-                    <img src="${thumbnailUrl}" alt="Video Thumbnail" class="video-thumbnail animate__animated animate__fadeIn">
+                    <img src="${escapeHtml(thumbnailUrl)}" 
+                         onerror="this.onerror=null;this.src='https://i.ytimg.com/vi/${videoId}/hqdefault.jpg';" 
+                         alt="Video Thumbnail" 
+                         class="video-thumbnail animate__animated animate__fadeIn">
                     <div class="video-info animate__animated animate__fadeIn">
-                        <h4>YouTube Video</h4>
-                        <p><strong>URL:</strong> ${videoUrl}</p>
+                        <h5 class="mb-2">${escapeHtml(title)}</h5>${author ? `<p class="mb-1"><strong><i class="fas fa-user me-1"></i> Channel:</strong> ${escapeHtml(author)}</p>` : ""}
+                        ${duration ? `<p class="mb-1"><strong><i class="fas fa-clock me-1"></i> Length:</strong> ${escapeHtml(duration)}</p>` : ""}
+                        ${views ? `<p class="mb-1"><strong><i class="fas fa-eye me-1"></i> Views:</strong> ${escapeHtml(views)}</p>` : ""}
+                        ${publishDate ? `<p class="mb-1"><strong><i class="fas fa-calendar me-1"></i> Published:</strong> ${escapeHtml(publishDate)}</p>` : ""}
+                        ${description ? `<p class="mb-0 mt-2 small opacity-75" style="max-height: 80px; overflow-y: auto;">${escapeHtml(description)}</p>` : ""}
                     </div>
                 `;
                 
-                // Add video info to the page
                 $("#result").html(resultHtml);
                 
-                // Store current video data
                 currentVideo = {
                     url: videoUrl,
-                    id: videoId
+                    id: videoId,
+                    title: title
                 };
                 
-                // Show quality options
-                displayQualityOptions();
+                displayQualityOptions(resData);
                 
-                // Show download button with animation
-                setTimeout(() => {
-                    const downloadBtn = document.getElementById("download-btn");
+                if (selectedQuality) {
                     downloadBtn.style.display = "inline-block";
-                }, 500);
+                }
                 
             } catch (error) {
                 $("#result").html(`
                     <div class="alert alert-danger animate__animated animate__shakeX" role="alert">
-                        <i class="fas fa-exclamation-circle me-2"></i> 
-                        An error occurred. Please check your URL and try again.
-                    </div>
-                `);
-            } finally {
-                // Hide loading animation
-                document.getElementById("loading").style.display = "none";
-            }
-        }
-        
-        document.getElementById("download-btn").addEventListener("click", function() {
-            if (!currentVideo || !selectedQuality) {
-                alert("Please select a quality option first!");
-                return;
-            }
-            
-            // Construct the download URL with the new API endpoint
-            const downloadUrl = `https://p.oceansaver.in/ajax/download.php?format=${selectedQuality}&url=${encodeURIComponent(currentVideo.url)}`;
-            
-            // Open the download in a new tab
-            window.open(downloadUrl, "_blank");
-        });
-    </script>
-</body>
-</html>
+                        <i class="fas fa
